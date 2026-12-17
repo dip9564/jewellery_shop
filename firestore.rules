@@ -1,0 +1,281 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: products
+    // Document ID: auto-generated or custom product ID
+    // Fields:
+    //   - productCode: string (required, 1..64 chars)
+    //   - name: string (required, 1..160 chars)
+    //   - category: string (required, 1..64 chars)
+    //   - status: string (required, one of 'available', 'reserved', 'sold', 'unavailable')
+    //   - imageUrls: list (required, max 20 items)
+    //   - featured: bool (required)
+    //   - createdAt: number | timestamp (required, immutable on update)
+    //   - updatedAt: number | timestamp (required)
+    //   - jewelleryType: string (optional, 0..100 chars)
+    //   - purity: string (optional, 0..64 chars)
+    //   - material: string (optional, 0..64 chars)
+    //   - grossWeight: number | null (optional, >= 0)
+    //   - netMaterialWeight: number | null (optional, >= 0)
+    //   - stoneWeight: number | null (optional, >= 0)
+    //   - description: string (optional, 0..3000 chars)
+    //   - thumbnailUrls: list (optional, max 20 items)
+    //   - isSample: bool (optional)
+    //   - Pricing fields (price, mrp, discountPrice, sellingPrice) are FORBIDDEN.
+    //
+    // Collection: categories
+    // Document ID: category slug or ID
+    // Fields:
+    //   - name: string (required, 1..80 chars)
+    //   - slug: string (required, 1..80 chars)
+    //   - active: bool (required)
+    //   - order: number (required, 0..10000)
+    //   - description: string (optional, 0..500 chars)
+    //   - imageUrl: string (optional, 0..1000 chars)
+    //
+    // Collection: shopSettings
+    // Document ID: 'default' (or settings doc ID)
+    // Fields:
+    //   - shopName: string (required, 1..120 chars)
+    //   - ownerName: string (optional, 0..120 chars)
+    //   - whatsappNumber: string (required, 1..30 chars)
+    //   - address: string (required, 1..500 chars)
+    //   - openingHours: string (optional, 0..200 chars)
+    //   - googleMapsUrl: string (required, 0..1000 chars)
+    //   - tagline: string (optional, 0..200 chars)
+    //   - heroDescription: string (optional, 0..1000 chars)
+    //   - logoUrl: string (optional, 0..1000 chars)
+    //   - heroImageUrl: string (optional, 0..1000 chars)
+    //   - instagramUrl: string (optional, 0..1000 chars)
+    //   - facebookUrl: string (optional, 0..1000 chars)
+    //   - showSoldInCatalogue: bool (optional)
+    //
+    // Collection: adminUsers
+    // Document ID: Firebase Auth UID
+    // Managed exclusively via Firebase Admin SDK (scripts/set-admin.mjs).
+    // Fields:
+    //   - email: string
+    //   - active: bool
+    //   - role: string
+    //   - updatedAt: number
+    //
+    // Collection: enquiries
+    // Document ID: auto-generated
+    // Fields (strictly 6 keys, no PII):
+    //   - productId: string (required, 1..128 chars)
+    //   - productCode: string (required, 0..64 chars)
+    //   - productName: string (required, 1..160 chars)
+    //   - category: string (required, 0..64 chars)
+    //   - source: string (required, one of 'card', 'detail', 'general')
+    //   - createdAt: number (required, > 0)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return request.auth != null && (
+        request.auth.token.admin == true ||
+        (
+          exists(/databases/$(database)/documents/adminUsers/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/adminUsers/$(request.auth.uid)).data.active == true
+        )
+      );
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function validStringLength(field, minLen, maxLen) {
+      return request.resource.data[field] is string &&
+        request.resource.data[field].size() >= minLen &&
+        request.resource.data[field].size() <= maxLen;
+    }
+
+    function isValidOptionalString(field, minLen, maxLen) {
+      return !(field in request.resource.data) ||
+        (
+          request.resource.data[field] is string &&
+          request.resource.data[field].size() >= minLen &&
+          request.resource.data[field].size() <= maxLen
+        );
+    }
+
+    function isValidOptionalNonNegativeNumber(field, maxVal) {
+      return !(field in request.resource.data) ||
+        request.resource.data[field] == null ||
+        (
+          request.resource.data[field] is number &&
+          request.resource.data[field] >= 0 &&
+          request.resource.data[field] <= maxVal
+        );
+    }
+
+    function isValidOptionalBool(field) {
+      return !(field in request.resource.data) ||
+        request.resource.data[field] is bool;
+    }
+
+    function isValidList(listVal, maxSize) {
+      return listVal is list && listVal.size() <= maxSize;
+    }
+
+    function isNumberOrTimestamp(val) {
+      return (val is number && val > 0) || val is timestamp;
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidProduct(data) {
+      return hasRequiredFields([
+          'productCode', 'name', 'category', 'status',
+          'imageUrls', 'featured', 'createdAt', 'updatedAt'
+        ]) &&
+        hasOnlyAllowedFields([
+          'productCode', 'name', 'category', 'jewelleryType', 'purity',
+          'material', 'grossWeight', 'netMaterialWeight', 'stoneWeight',
+          'description', 'imageUrls', 'thumbnailUrls', 'status',
+          'featured', 'isSample', 'createdAt', 'updatedAt'
+        ]) &&
+        !data.keys().hasAny(['price', 'mrp', 'discountPrice', 'sellingPrice']) &&
+        validStringLength('productCode', 1, 64) &&
+        validStringLength('name', 1, 160) &&
+        validStringLength('category', 1, 64) &&
+        data.status in ['available', 'reserved', 'sold', 'unavailable'] &&
+        isValidList(data.imageUrls, 20) &&
+        data.featured is bool &&
+        isNumberOrTimestamp(data.createdAt) &&
+        isNumberOrTimestamp(data.updatedAt) &&
+        isValidOptionalString('jewelleryType', 0, 100) &&
+        isValidOptionalString('purity', 0, 64) &&
+        isValidOptionalString('material', 0, 64) &&
+        isValidOptionalNonNegativeNumber('grossWeight', 100000) &&
+        isValidOptionalNonNegativeNumber('netMaterialWeight', 100000) &&
+        isValidOptionalNonNegativeNumber('stoneWeight', 100000) &&
+        isValidOptionalString('description', 0, 3000) &&
+        (!('thumbnailUrls' in data) || isValidList(data.thumbnailUrls, 20)) &&
+        isValidOptionalBool('isSample');
+    }
+
+    function isValidCategory(data) {
+      return hasRequiredFields(['name', 'slug', 'active', 'order']) &&
+        hasOnlyAllowedFields(['name', 'slug', 'description', 'imageUrl', 'order', 'active']) &&
+        validStringLength('name', 1, 80) &&
+        validStringLength('slug', 1, 80) &&
+        data.active is bool &&
+        data.order is number && data.order >= 0 && data.order <= 10000 &&
+        isValidOptionalString('description', 0, 500) &&
+        isValidOptionalString('imageUrl', 0, 1000);
+    }
+
+    function isValidShopSettings(data) {
+      return hasRequiredFields(['shopName', 'whatsappNumber', 'address', 'googleMapsUrl']) &&
+        hasOnlyAllowedFields([
+          'shopName', 'ownerName', 'tagline', 'heroDescription', 'whatsappNumber',
+          'address', 'openingHours', 'googleMapsUrl', 'logoUrl', 'heroImageUrl',
+          'instagramUrl', 'facebookUrl', 'showSoldInCatalogue'
+        ]) &&
+        validStringLength('shopName', 1, 120) &&
+        isValidOptionalString('ownerName', 0, 120) &&
+        validStringLength('whatsappNumber', 1, 30) &&
+        validStringLength('address', 1, 500) &&
+        isValidOptionalString('openingHours', 0, 200) &&
+        validStringLength('googleMapsUrl', 0, 1000) &&
+        isValidOptionalString('tagline', 0, 200) &&
+        isValidOptionalString('heroDescription', 0, 1000) &&
+        isValidOptionalString('logoUrl', 0, 1000) &&
+        isValidOptionalString('heroImageUrl', 0, 1000) &&
+        isValidOptionalString('instagramUrl', 0, 1000) &&
+        isValidOptionalString('facebookUrl', 0, 1000) &&
+        isValidOptionalBool('showSoldInCatalogue');
+    }
+
+    function isValidEnquiry(data) {
+      return data.keys().size() <= 6 &&
+        hasRequiredFields(['productId', 'productCode', 'productName', 'category', 'source', 'createdAt']) &&
+        hasOnlyAllowedFields(['productId', 'productCode', 'productName', 'category', 'source', 'createdAt']) &&
+        validStringLength('productId', 1, 128) &&
+        validStringLength('productCode', 0, 64) &&
+        validStringLength('productName', 1, 160) &&
+        validStringLength('category', 0, 64) &&
+        data.source in ['card', 'detail', 'general'] &&
+        data.createdAt is number && data.createdAt > 0;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Public digital showroom catalogue; admin-only mutations
+    match /products/{productId} {
+      allow read: if true;
+      allow create: if isAdmin() && isValidProduct(request.resource.data);
+      allow update: if isAdmin() &&
+        isValidProduct(request.resource.data) &&
+        areImmutableFieldsUnchanged(['createdAt']);
+      allow delete: if isAdmin();
+    }
+
+    // Public category navigation; admin-only mutations
+    match /categories/{categoryId} {
+      allow read: if true;
+      allow create: if isAdmin() && isValidCategory(request.resource.data);
+      allow update: if isAdmin() && isValidCategory(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // Public showroom branding & contact info; admin-only mutations
+    match /shopSettings/{docId} {
+      allow read: if true;
+      allow create: if isAdmin() && isValidShopSettings(request.resource.data);
+      allow update: if isAdmin() && isValidShopSettings(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // Admin directory: users can only check their own status; no client writes
+    match /adminUsers/{userId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+
+    // Anonymous WhatsApp enquiry click logs (no PII); admin-only read/delete
+    match /enquiries/{enquiryId} {
+      allow read: if isAdmin();
+      allow create: if isValidEnquiry(request.resource.data);
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+    // Default deny for all other paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
