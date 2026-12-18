@@ -135,16 +135,40 @@ export default function ProductForm({
   };
 
   const handleAddManualUrl = () => {
-    const trimmed = manualImageUrl.trim();
+    let trimmed = manualImageUrl.trim();
     if (!trimmed) return;
     if (!trimmed.startsWith("https://") && !trimmed.startsWith("/")) {
       setError("Please enter a valid https:// image URL.");
       return;
     }
+
+    // Auto-extract direct image URL if user pasted a Google Images /imgres link
+    try {
+      if (trimmed.includes("google.") && trimmed.includes("imgurl=")) {
+        const parsed = new URL(trimmed);
+        const extracted = parsed.searchParams.get("imgurl");
+        if (extracted && extracted.startsWith("http")) {
+          trimmed = extracted;
+        }
+      }
+    } catch {
+      // Keep original URL if parsing fails
+    }
+
     setError(null);
-    setExistingImages((prev) => [...prev, trimmed]);
-    setExistingThumbs((prev) => [...prev, trimmed]);
-    setManualImageUrl("");
+    const probe = new window.Image();
+    probe.referrerPolicy = "no-referrer";
+    probe.onload = () => {
+      setExistingImages((prev) => [...prev, trimmed]);
+      setExistingThumbs((prev) => [...prev, trimmed]);
+      setManualImageUrl("");
+    };
+    probe.onerror = () => {
+      setError(
+        "This link is not a direct image (or the site blocks hotlinking). Right-click the image → 'Copy Image Address', or use 'Add Photos' to upload."
+      );
+    };
+    probe.src = trimmed;
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -460,7 +484,12 @@ export default function ProductForm({
               key={`${url}-${idx}`}
               className="relative h-24 w-24 overflow-hidden rounded-xl border border-[#D6B45B]/30 bg-[#17110F]"
             >
-              <img src={url} alt="Existing" className="h-full w-full object-cover" />
+              <img
+                src={url}
+                alt="Existing"
+                referrerPolicy="no-referrer"
+                className="h-full w-full object-cover"
+              />
               <button
                 type="button"
                 onClick={() => removeExistingImage(idx)}
