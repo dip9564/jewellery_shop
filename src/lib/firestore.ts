@@ -107,6 +107,25 @@ export async function fetchCategories(): Promise<CategoryItem[]> {
   }
 }
 
+export async function restoreDefaultCategories(): Promise<number> {
+  if (!isFirebaseConfigured || !db) {
+    throw new Error("Firebase is not configured.");
+  }
+  const existingSnap = await getDocs(collection(db, CATEGORIES_COL));
+  const existingIds = new Set(existingSnap.docs.map((d) => d.id));
+  let added = 0;
+
+  for (const cat of DEFAULT_CATEGORIES) {
+    if (!existingIds.has(cat.id)) {
+      const { id, ...rest } = cat;
+      await setDoc(doc(db, CATEGORIES_COL, id), rest);
+      added++;
+    }
+  }
+  categoriesCache = null;
+  return added;
+}
+
 export async function saveCategory(
   category: Omit<CategoryItem, "id">,
   id?: string
@@ -114,6 +133,15 @@ export async function saveCategory(
   if (!isFirebaseConfigured || !db) {
     throw new Error("Firebase is not configured.");
   }
+  // If Firestore categories is currently empty, seed defaults first so they aren't lost
+  const existingSnap = await getDocs(query(collection(db, CATEGORIES_COL), limit(1)));
+  if (existingSnap.empty) {
+    for (const defCat of DEFAULT_CATEGORIES) {
+      const { id: defId, ...rest } = defCat;
+      await setDoc(doc(db, CATEGORIES_COL, defId), rest);
+    }
+  }
+
   categoriesCache = null;
   if (id) {
     await setDoc(doc(db, CATEGORIES_COL, id), category, { merge: true });
